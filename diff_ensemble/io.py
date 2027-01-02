@@ -1,3 +1,4 @@
+import math
 from os import PathLike
 from typing import cast
 
@@ -101,3 +102,75 @@ def load_ensemble_from_pdb(file_path: str | PathLike[str]) -> npt.NDArray[np.flo
         models.append(model)
 
     return np.asarray(struc.stack(models).coord, dtype=np.float32)
+
+
+def load_saxs(file_path: str, *, q_unit: str) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+    """
+    Load an experimental SAXS profile from a text file.
+
+    Lines starting with ``#`` and blank lines are skipped. Each data line holds
+    ``q intensity`` or ``q intensity sigma``.
+
+    Args:
+        file_path: Path to the text file.
+        q_unit: Unit of the q column, either ``"1/A"`` or ``"1/nm"``. It is
+            required so that a unit mix-up cannot pass silently.
+
+    Returns:
+        ``(q, intensity, sigma)`` with q in 1/Angstrom. ``sigma`` is ``None``
+        when the file has no error column.
+
+    Raises:
+        ValueError: If ``q_unit`` is not supported, the file has no data rows,
+            a data line is malformed or mixes column counts, a value is not
+            finite, ``q`` is not positive and strictly increasing, or ``sigma``
+            is not positive.
+    """
+    if q_unit not in ("1/A", "1/nm"):
+        raise ValueError(f"q_unit must be '1/A' or '1/nm', got {q_unit!r}")
+
+    rows = []
+    expected_columns = 0
+    with open(file_path, encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            values = stripped.split()
+            if len(values) not in (2, 3):
+                raise ValueError(
+                    f"{file_path}:{line_number}: expected 2 or 3 columns, got {len(values)}"
+                )
+            if expected_columns == 0:
+                expected_columns = len(values)
+            elif len(values) != expected_columns:
+                raise ValueError(
+                    f"{file_path}:{line_number}: expected {expected_columns} columns, "
+                    f"got {len(values)}"
+                )
+            try:
+                parsed = [float(value) for value in values]
+            except ValueError as exc:
+                raise ValueError(
+                    f"{file_path}:{line_number}: could not parse values as numbers: "
+                    f"{' '.join(values)}"
+                ) from exc
+            if not all(math.isfinite(value) for value in parsed):
+                raise ValueError(f"{file_path}:{line_number}: values must be finite")
+            rows.append(parsed)
+
+    if not rows:
+        raise ValueError(f"{file_path}: no data rows")
+
+    data = np.array(rows, dtype=float)
+    q = data[:, 0] / 10.0 if q_unit == "1/nm" else data[:, 0]
+    intensity = data[:, 1]
+    sigma = data[:, 2] if expected_columns == 3 else None
+
+    if (q <= 0).any():
+        raise ValueError(f"{file_path}: q values must be positive")
+    if (np.diff(q) <= 0).any():
+        raise ValueError(f"{file_path}: q values must be strictly increasing")
+    if sigma is not None and (sigma <= 0).any():
+        raise ValueError(f"{file_path}: sigma values must be positive")
+    return q, intensity, sigma

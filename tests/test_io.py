@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 
 from diff_ensemble import load_ensemble_from_pdb
-from diff_ensemble.io import save_ensemble_to_pdb
+from diff_ensemble.io import load_saxs, save_ensemble_to_pdb
+
+SIC1_SAXS = os.path.join(os.path.dirname(__file__), "data", "sic1_saxs.dat")
 
 
 @pytest.mark.parametrize("n_models", [1, 3])
@@ -137,3 +139,142 @@ def test_save_ensemble_accepts_jax_arrays(tmp_path):
     stack = pdb.PDBFile.read(file_path).get_structure()
     assert stack.coord.shape == (2, 9, 3)
     assert np.allclose(stack.coord, np.asarray(coords), atol=1e-3)
+
+
+def test_load_saxs_reads_the_reference_profile_and_skips_comments():
+    q, intensity, sigma = load_saxs(SIC1_SAXS, q_unit="1/A")
+
+    assert q.shape == intensity.shape == (19,)
+    assert q[0] == pytest.approx(0.010)
+    assert intensity[0] == pytest.approx(1.0)
+    assert sigma is None
+
+
+def test_load_saxs_reads_the_error_column_when_present(tmp_path):
+    path = tmp_path / "with_errors.dat"
+    path.write_text("# q I sigma\n0.1 2.0 0.05\n\n0.2 1.0 0.02\n\n", encoding="utf-8")
+
+    q, intensity, sigma = load_saxs(str(path), q_unit="1/A")
+
+    assert q.tolist() == [0.1, 0.2]
+    assert intensity.tolist() == [2.0, 1.0]
+    # Narrows the Optional for mypy, and fails loudly if the column is dropped.
+    assert sigma is not None
+    assert sigma.tolist() == [0.05, 0.02]
+
+
+def test_load_saxs_converts_nanometres_to_angstrom(tmp_path):
+    path = tmp_path / "nm.dat"
+    path.write_text("1.0 5.0\n2.0 4.0\n", encoding="utf-8")
+
+    q, _, _ = load_saxs(str(path), q_unit="1/nm")
+
+    assert q.tolist() == pytest.approx([0.1, 0.2])
+
+
+def test_load_saxs_requires_a_known_q_unit():
+    # The missing keyword is the point of the test, so mypy's complaint is
+    # correct and has to be silenced rather than fixed.
+    with pytest.raises(TypeError):
+        load_saxs(SIC1_SAXS)  # type: ignore[call-arg]
+
+    with pytest.raises(ValueError, match="q_unit must be"):
+        load_saxs(SIC1_SAXS, q_unit="A")
+
+
+def test_load_saxs_rejects_lines_without_two_or_three_columns(tmp_path):
+    path = tmp_path / "bad.dat"
+    path.write_text("0.1 2.0\n0.2\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="bad.dat:2: expected 2 or 3 columns, got 1"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+@pytest.mark.parametrize("content", ["", "# only a comment\n\n"])
+def test_load_saxs_rejects_files_without_data(tmp_path, content):
+    path = tmp_path / "empty.dat"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="no data rows"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+def test_load_saxs_rejects_mixed_column_counts(tmp_path):
+    path = tmp_path / "mixed.dat"
+    path.write_text("0.1 2.0\n0.2 1.0 0.05\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="mixed.dat:2: expected 2 columns, got 3"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+def test_load_saxs_rejects_non_numeric_values(tmp_path):
+    path = tmp_path / "text.dat"
+    path.write_text("0.1 2.0\n0.2 NA\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="text.dat:2: could not parse values as numbers"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "0.1 2.0\n0.2 nan\n",
+        "0.1 2.0\n0.2 inf\n",
+        "nan 2.0\n0.2 1.0\n",
+        "0.1 2.0 0.05\n0.2 1.0 inf\n",
+    ],
+)
+def test_load_saxs_rejects_non_finite_values(tmp_path, content):
+    path = tmp_path / "nonfinite.dat"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="values must be finite"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+@pytest.mark.parametrize("q_value", ["0.0", "-0.1"])
+def test_load_saxs_rejects_non_positive_q(tmp_path, q_value):
+    path = tmp_path / "q.dat"
+    path.write_text(f"{q_value} 2.0\n0.2 1.0\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="q values must be positive"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+@pytest.mark.parametrize("rows", ["0.2 2.0\n0.1 1.0\n", "0.1 2.0\n0.1 1.0\n"])
+def test_load_saxs_rejects_non_increasing_q(tmp_path, rows):
+    path = tmp_path / "order.dat"
+    path.write_text(rows, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="q values must be strictly increasing"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+@pytest.mark.parametrize("sigma", ["0.0", "-0.05"])
+def test_load_saxs_rejects_non_positive_sigma(tmp_path, sigma):
+    path = tmp_path / "sigma.dat"
+    path.write_text(f"0.1 2.0 {sigma}\n0.2 1.0 0.05\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sigma values must be positive"):
+        load_saxs(str(path), q_unit="1/A")
+
+
+def test_load_saxs_accepts_negative_intensity(tmp_path):
+    path = tmp_path / "negative.dat"
+    path.write_text("0.1 -2.0\n0.2 1.0\n", encoding="utf-8")
+
+    _, intensity, _ = load_saxs(str(path), q_unit="1/A")
+
+    assert intensity.tolist() == [-2.0, 1.0]
+
+
+def test_load_saxs_reads_crlf_and_tab_separated_files(tmp_path):
+    path = tmp_path / "crlf.dat"
+    path.write_bytes(b"0.1\t2.0\t0.05\r\n0.2\t1.0\t0.02\r\n")
+
+    q, intensity, sigma = load_saxs(str(path), q_unit="1/A")
+
+    assert q.tolist() == [0.1, 0.2]
+    assert intensity.tolist() == [2.0, 1.0]
+    assert sigma is not None
+    assert sigma.tolist() == [0.05, 0.02]

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `load_saxs(path, *, q_unit)` reads an experimental SAXS profile and returns `(q, intensity, sigma)`. `q_unit` is required (`"1/A"` or `"1/nm"`), and q is returned in 1/Angstrom. `sigma` is `None` when the file has no error column.
+
 ## [0.2.0] - 2027-01-01
 
 This is a minor-version bump rather than a patch because two changes alter
