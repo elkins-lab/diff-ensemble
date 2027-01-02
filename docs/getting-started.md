@@ -73,14 +73,14 @@ print(f"End-to-end distance = {rms_ree:.1f} Å")
 ## Training from Experimental Data
 
 ```python
+from diff_ensemble import load_saxs
 from diff_ensemble.train import create_train_state, train_step
 import jax.numpy as jnp
-import numpy as np
 
-# Load your experimental SAXS profile
-data = np.loadtxt("my_protein_saxs.dat", comments="#")
-q_values = jnp.array(data[:, 0])
-exp_saxs = jnp.array(data[:, 1])
+# Load your experimental SAXS profile (q must be in 1/Angstrom)
+q_values, exp_intensities, _ = load_saxs("my_protein_saxs.dat", q_unit="1/A")
+q_values = jnp.array(q_values)
+exp_saxs = jnp.array(exp_intensities)
 
 # Dummy form factors (replace with real atomic scattering factors)
 n_atoms = 3 * 90  # N, Cα, C for 90 residues

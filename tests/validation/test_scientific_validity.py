@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from diff_ensemble import load_saxs
 from diff_ensemble.model import EnsembleVAE
 
 # Path to reference experimental data
@@ -31,8 +32,8 @@ def _load_sic1_saxs() -> tuple:
         ``(q_values, intensities)`` as NumPy arrays.
     """
     dat_path = _DATA_DIR / "sic1_saxs.dat"
-    data = np.loadtxt(dat_path, comments="#")
-    return data[:, 0], data[:, 1]
+    q_values, intensities, _ = load_saxs(str(dat_path), q_unit="1/A")
+    return q_values, intensities
 
 
 def _compute_rg(coords: jnp.ndarray) -> float:

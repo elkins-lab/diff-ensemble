@@ -1,3 +1,4 @@
+import math
 from os import PathLike
 from typing import cast
 
@@ -120,13 +121,16 @@ def load_saxs(file_path: str, *, q_unit: str) -> tuple[np.ndarray, np.ndarray, n
         when the file has no error column.
 
     Raises:
-        ValueError: If ``q_unit`` is not supported, or if a data line does not
-            have 2 or 3 columns.
+        ValueError: If ``q_unit`` is not supported, the file has no data rows,
+            a data line is malformed or mixes column counts, a value is not
+            finite, ``q`` is not positive and strictly increasing, or ``sigma``
+            is not positive.
     """
     if q_unit not in ("1/A", "1/nm"):
         raise ValueError(f"q_unit must be '1/A' or '1/nm', got {q_unit!r}")
 
     rows = []
+    expected_columns = 0
     with open(file_path, encoding="utf-8") as handle:
         for line_number, line in enumerate(handle, start=1):
             stripped = line.strip()
@@ -137,9 +141,36 @@ def load_saxs(file_path: str, *, q_unit: str) -> tuple[np.ndarray, np.ndarray, n
                 raise ValueError(
                     f"{file_path}:{line_number}: expected 2 or 3 columns, got {len(values)}"
                 )
-            rows.append([float(value) for value in values])
+            if expected_columns == 0:
+                expected_columns = len(values)
+            elif len(values) != expected_columns:
+                raise ValueError(
+                    f"{file_path}:{line_number}: expected {expected_columns} columns, "
+                    f"got {len(values)}"
+                )
+            try:
+                parsed = [float(value) for value in values]
+            except ValueError as exc:
+                raise ValueError(
+                    f"{file_path}:{line_number}: could not parse values as numbers: "
+                    f"{' '.join(values)}"
+                ) from exc
+            if not all(math.isfinite(value) for value in parsed):
+                raise ValueError(f"{file_path}:{line_number}: values must be finite")
+            rows.append(parsed)
+
+    if not rows:
+        raise ValueError(f"{file_path}: no data rows")
 
     data = np.array(rows, dtype=float)
     q = data[:, 0] / 10.0 if q_unit == "1/nm" else data[:, 0]
-    sigma = data[:, 2] if data.shape[1] == 3 else None
-    return q, data[:, 1], sigma
+    intensity = data[:, 1]
+    sigma = data[:, 2] if expected_columns == 3 else None
+
+    if (q <= 0).any():
+        raise ValueError(f"{file_path}: q values must be positive")
+    if (np.diff(q) <= 0).any():
+        raise ValueError(f"{file_path}: q values must be strictly increasing")
+    if sigma is not None and (sigma <= 0).any():
+        raise ValueError(f"{file_path}: sigma values must be positive")
+    return q, intensity, sigma
